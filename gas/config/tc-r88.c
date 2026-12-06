@@ -653,9 +653,14 @@ md_apply_fix (fixS *fixP, valueT *valP, segT seg ATTRIBUTE_UNUSED)
       || fixP->fx_r_type == BFD_RELOC_R88_HI8)
     fixP->fx_no_overflow = 1;
 
-  /* Relocations carry their addends (RELA): leave the field 0.  */
+  /* Relocations carry their addends (RELA): leave the field 0, and the
+     range check to ld (*VALP is not what ld will put there: for a
+     relative operand it is from this section's start).  */
   if (!fixP->fx_done)
-    return;
+    {
+      fixP->fx_no_overflow = 1;
+      return;
+    }
 
   switch (fixP->fx_r_type)
     {
