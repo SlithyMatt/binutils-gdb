@@ -338,6 +338,7 @@ ALL_EMULATION_SOURCES = \
 	epjlelf.c \
 	eppcmacos.c \
 	epruelf.c \
+	eelf32r88.c \
 	escore3_elf.c \
 	escore7_elf.c \
 	esh.c \

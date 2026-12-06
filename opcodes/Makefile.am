@@ -228,6 +228,8 @@ TARGET32_LIBOPCODES_CFILES = \
 	ppc-opc.c \
 	pru-dis.c \
 	pru-opc.c \
+	r88-dis.c \
+	r88-opc.c \
 	rl78-decode.c \
 	rl78-dis.c \
 	rx-decode.c \

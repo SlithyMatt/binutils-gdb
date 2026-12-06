@@ -1799,6 +1799,8 @@ enum bfd_architecture
 #define bfd_mach_wasm32        1
   bfd_arch_pru,       /* PRU.  */
 #define bfd_mach_pru           0
+  bfd_arch_r88,       /* Rocket88.  */
+#define bfd_mach_r88           1
   bfd_arch_nfp,       /* Netronome Flow Processor */
 #define bfd_mach_nfp3200       0x3200
 #define bfd_mach_nfp6000       0x6000
@@ -6022,6 +6024,16 @@ enum bfd_reloc_code_real
   BFD_RELOC_MSP430_SYM_DIFF,
   BFD_RELOC_MSP430_SET_ULEB128,
   BFD_RELOC_MSP430_SUB_ULEB128,
+
+  /* Rocket88 relocations: a jump or call's 16-bit address; the low and high
+     bytes of an address; and the bank page that holds a symbol, as a word or
+     either of its bytes.  */
+  BFD_RELOC_R88_CALL16,
+  BFD_RELOC_R88_LO8,
+  BFD_RELOC_R88_HI8,
+  BFD_RELOC_R88_PAGE16,
+  BFD_RELOC_R88_PAGE_LO8,
+  BFD_RELOC_R88_PAGE_HI8,
 
   /* PRU LDI 16-bit unsigned data-memory relocation.  */
   BFD_RELOC_PRU_U16,

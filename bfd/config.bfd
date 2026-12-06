@@ -1101,6 +1101,10 @@ case "${targ}" in
     targ_defvec=pru_elf32_vec
     ;;
 
+  r88-*-elf*)
+    targ_defvec=r88_elf32_vec
+    ;;
+
 #ifdef BFD64
   riscvbe-*-* | riscv32be*-*-*)
     targ_defvec=riscv_elf32_be_vec

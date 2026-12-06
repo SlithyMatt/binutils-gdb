@@ -149,6 +149,7 @@
 #include "elf/ppc.h"
 #include "elf/ppc64.h"
 #include "elf/pru.h"
+#include "elf/r88.h"
 #include "elf/riscv.h"
 #include "elf/rl78.h"
 #include "elf/rx.h"
@@ -1318,6 +1319,7 @@ guess_is_rela (unsigned int e_machine)
     case EM_MOXIE:
     case EM_MSP430:
     case EM_MSP430_OLD:
+    case EM_R88:
     case EM_MT:
     case EM_NDS32:
     case EM_NIOS32:
@@ -2458,6 +2460,10 @@ dump_relocations (Filedata *          filedata,
 
 	case EM_MOXIE:
 	  rtype = elf_moxie_reloc_type (type);
+	  break;
+
+	case EM_R88:
+	  rtype = elf_r88_reloc_type (type);
 	  break;
 
 	case EM_MSP430:
@@ -3804,6 +3810,7 @@ get_machine_name (unsigned e_machine)
     case EM_VISIUM:		return "CDS VISIUMcore processor";
     case EM_FT32:               return "FTDI Chip FT32";
     case EM_MOXIE:              return "Moxie";
+    case EM_R88:		return "Rocket88";
     case EM_AMDGPU: 	 	return "AMD GPU";
       /* 230 (all reserved) */
       /* 240 */
@@ -16210,6 +16217,8 @@ is_32bit_abs_reloc (Filedata * filedata, unsigned int reloc_type)
       return reloc_type == 1; /* R_MN10300_32.  */
     case EM_MOXIE:
       return reloc_type == 1; /* R_MOXIE_32.  */
+    case EM_R88:
+      return reloc_type == 7; /* R_R88_32.  */
     case EM_MSP430_OLD:
     case EM_MSP430:
       return reloc_type == 1; /* R_MSP430_32 or R_MSP320_ABS32.  */
@@ -16559,6 +16568,8 @@ is_16bit_abs_reloc (Filedata * filedata, unsigned int reloc_type)
       return reloc_type == 3; /* R_XGATE_16.  */
     case EM_Z80:
       return reloc_type == 4; /* R_Z80_16.  */
+    case EM_R88:
+      return reloc_type == 2; /* R_R88_16.  */
     default:
       return false;
     }
@@ -16805,6 +16816,7 @@ is_none_reloc (Filedata * filedata, unsigned int reloc_type)
     case EM_MIPS:    /* R_MIPS_NONE.  */
     case EM_MN10300: /* R_MN10300_NONE.  */
     case EM_MOXIE:   /* R_MOXIE_NONE.  */
+    case EM_R88:     /* R_R88_NONE.  */
     case EM_NIOS32:  /* R_NIOS_NONE.  */
     case EM_OR1K:    /* R_OR1K_NONE. */
     case EM_PARISC:  /* R_PARISC_NONE.  */

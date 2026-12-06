@@ -372,6 +372,8 @@ case ${generic_target} in
 
   pru-*-*)				fmt=elf ;;
 
+  r88-*-elf*)				fmt=elf ;;
+
   riscv*-*-haiku*)			fmt=elf endian=little em=haiku ;;
   riscv*-*-*)				fmt=elf ;;
 

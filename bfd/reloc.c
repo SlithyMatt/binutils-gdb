@@ -5815,6 +5815,23 @@ ENUMDOC
   msp430 specific relocation codes.
 
 ENUM
+  BFD_RELOC_R88_CALL16
+ENUMX
+  BFD_RELOC_R88_LO8
+ENUMX
+  BFD_RELOC_R88_HI8
+ENUMX
+  BFD_RELOC_R88_PAGE16
+ENUMX
+  BFD_RELOC_R88_PAGE_LO8
+ENUMX
+  BFD_RELOC_R88_PAGE_HI8
+ENUMDOC
+  Rocket88 relocations: a jump or call's 16-bit address; the low and high
+  bytes of an address; and the bank page that holds a symbol, as a word or
+  either of its bytes.
+
+ENUM
   BFD_RELOC_PRU_U16
 ENUMDOC
   PRU LDI 16-bit unsigned data-memory relocation.

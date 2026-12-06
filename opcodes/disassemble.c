@@ -80,6 +80,7 @@
 #define ARCH_pj
 #define ARCH_powerpc
 #define ARCH_pru
+#define ARCH_r88
 #define ARCH_rs6000
 #define ARCH_rl78
 #define ARCH_rx
@@ -378,6 +379,11 @@ disassembler (enum bfd_architecture a,
 #ifdef ARCH_pru
     case bfd_arch_pru:
       disassemble = print_insn_pru;
+      break;
+#endif
+#ifdef ARCH_r88
+    case bfd_arch_r88:
+      disassemble = print_insn_r88;
       break;
 #endif
 #ifdef ARCH_riscv
@@ -686,6 +692,11 @@ disassemble_init_for_target (struct disassemble_info * info)
 #ifdef ARCH_pru
     case bfd_arch_pru:
       info->disassembler_needs_relocs = true;
+      break;
+#endif
+#ifdef ARCH_r88
+    case bfd_arch_r88:
+      info->created_styled_output = true;
       break;
 #endif
 #ifdef ARCH_powerpc

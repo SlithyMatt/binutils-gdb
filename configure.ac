@@ -1215,6 +1215,10 @@ case "${target}" in
   moxie-*-*)
     noconfigdirs="$noconfigdirs"
     ;;
+  r88-*-*)
+    # No GDB or simulator port (yet).
+    noconfigdirs="$noconfigdirs gdb gdbserver sim"
+    ;;
   h8300*-*-*)
     noconfigdirs="$noconfigdirs target-libgloss"
     ;;

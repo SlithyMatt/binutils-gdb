@@ -1393,6 +1393,7 @@ case $cpu-$vendor in
 			| powerpcle \
 			| powerpcspe \
 			| pru \
+			| r88 \
 			| pyramid \
 			| riscv \
 			| riscv32 \

@@ -150,6 +150,7 @@ ALL_MACHINES = \
 	cpu-pj.lo \
 	cpu-powerpc.lo \
 	cpu-pru.lo \
+	cpu-r88.lo \
 	cpu-riscv.lo \
 	cpu-rl78.lo \
 	cpu-rs6000.lo \
@@ -233,6 +234,7 @@ ALL_MACHINES_CFILES = \
 	cpu-pj.c \
 	cpu-powerpc.c \
 	cpu-pru.c \
+	cpu-r88.c \
 	cpu-riscv.c \
 	cpu-rl78.c \
 	cpu-rs6000.c \
@@ -336,6 +338,7 @@ BFD32_BACKENDS = \
 	elf32-pj.lo \
 	elf32-ppc.lo \
 	elf32-pru.lo \
+	elf32-r88.lo \
 	elf32-rl78.lo \
 	elf32-rx.lo \
 	elf32-s12z.lo \
@@ -471,6 +474,7 @@ BFD32_BACKENDS_CFILES = \
 	elf32-pj.c \
 	elf32-ppc.c \
 	elf32-pru.c \
+	elf32-r88.c \
 	elf32-rl78.c \
 	elf32-rx.c \
 	elf32-s12z.c \

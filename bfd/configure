@@ -16036,6 +16036,7 @@ do
     powerpc_elf64_fbsd_le_vec)	 tb="$tb $elf64_powerpc $elf"; target_size=64 ;;
     powerpc_xcoff_vec)		 tb="$tb coff-rs6000.lo $xcoff" ;;
     pru_elf32_vec)		 tb="$tb elf32-pru.lo elf32.lo $elf" ;;
+    r88_elf32_vec)		 tb="$tb elf32-r88.lo elf32.lo $elf" ;;
     riscv_elf32_vec)		 tb="$tb $elf32_riscv $elf" ;;
     riscv_elf64_vec)		 tb="$tb $elf64_riscv $elf"; target_size=64 ;;
     riscv_elf32_be_vec)		 tb="$tb $elf32_riscv $elf" ;;

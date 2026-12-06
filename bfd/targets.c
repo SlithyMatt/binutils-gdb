@@ -856,6 +856,7 @@ extern const bfd_target powerpc_elf64_fbsd_vec;
 extern const bfd_target powerpc_elf64_fbsd_le_vec;
 extern const bfd_target powerpc_xcoff_vec;
 extern const bfd_target pru_elf32_vec;
+extern const bfd_target r88_elf32_vec;
 extern const bfd_target riscv_elf32_vec;
 extern const bfd_target riscv_elf64_vec;
 extern const bfd_target riscv_elf32_be_vec;
@@ -1247,6 +1248,8 @@ static const bfd_target * const _bfd_target_vector[] =
 #endif
 
 	&pru_elf32_vec,
+
+	&r88_elf32_vec,
 
 #ifdef BFD64
 	&riscv_elf32_vec,
