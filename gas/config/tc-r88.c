@@ -698,6 +698,13 @@ md_apply_fix (fixS *fixP, valueT *valP, segT seg ATTRIBUTE_UNUSED)
     }
 }
 
+bool
+r88_fix_adjustable (fixS *fixP)
+{
+  return fixP->fx_addsy == NULL
+	 || (symbol_get_bfdsym (fixP->fx_addsy)->flags & BSF_FUNCTION) == 0;
+}
+
 arelent *
 tc_gen_reloc (asection *section ATTRIBUTE_UNUSED, fixS *fixP)
 {

@@ -25,6 +25,10 @@
 #include "libbfd.h"
 #include "elf-bfd.h"
 #include "elf/r88.h"
+#include "elf32-r88.h"
+#include "libiberty.h"
+#include "hashtab.h"
+#include "safe-ctype.h"
 
 static reloc_howto_type r88_elf_howto_table[] =
 {
@@ -178,6 +182,561 @@ r88_page (struct bfd_link_info *info, bfd *input_bfd, asection *sec,
   return true;
 }
 
+/* Banked code (docs/DESIGN.md 7.2 in r88-backends).
+
+   An output section named .bank<P> is a code bank: its VMA is the code
+   window, its LMA the bank's page.  Code there can only run while that
+   page is mapped into the window, so ld sends these references to it
+   through a stub in .bank_stubs, which is in the main code bank:
+
+   - a call or jump (R_R88_CALL16) from anywhere but the same bank;
+   - the address of a function (R_R88_16, R_R88_LO8, R_R88_HI8 against an
+     STT_FUNC symbol), from anywhere, so a function pointer always works.
+
+   The stub maps the callee's page, calls it, maps the window's previous
+   page back and returns.  It keeps every register and the flags, in both
+   directions, and keeps its state on the stack, so it is reentrant: an
+   interrupt handler can call banked code even if it interrupted a stub.
+
+   The board's linker script defines the window's page register,
+   __bank_select, and its width in bytes, __bank_select_width (1 or 2).
+
+   .bank_stubs holds two routines that all stubs share, then 15 bytes per
+   stub.  A stub:
+
+	php ; php ; php ; php	; 4 bytes on the stack, F0-F3
+	jsr __r88_bank_save	; F0-F1 = the window's page; map page P
+	.2byte P
+	jsr target
+	jmp __r88_bank_ret	; restore the page; return with A B C P
+
+   The sizes don't depend on the register's width (unused instructions are
+   NOPs), so the stubs are sized before the script's symbols have values. */
+
+#define R88_OP_NOP	0x00
+#define R88_OP_LDA_IND	0x16
+#define R88_OP_PLA	0x17
+#define R88_OP_LDA_ABS	0x15
+#define R88_OP_STA_ABS	0x1D
+#define R88_OP_STA_IND	0x1E
+#define R88_OP_PHA	0x1F
+#define R88_OP_LDB_IND	0x26
+#define R88_OP_PLB	0x27
+#define R88_OP_PHB	0x2F
+#define R88_OP_LDC_A	0x31
+#define R88_OP_PLC	0x37
+#define R88_OP_PHC	0x3F
+#define R88_OP_JMP	0x45
+#define R88_OP_JSR	0x4D
+#define R88_OP_ADD_IMM	0x84
+#define R88_OP_ADCZ	0x88
+#define R88_OP_PHP	0xE7
+#define R88_OP_RTS	0xF2
+#define R88_OP_RTI	0xF3
+#define R88_OP_LBCS	0xFA
+#define R88_OP_INC_BC	0xFD
+#define R88_OP_DEC_BC	0xFE
+
+#define R88_SAVE_SIZE	49
+#define R88_RET_SIZE	31
+#define R88_COMMON_SIZE	(R88_SAVE_SIZE + R88_RET_SIZE)
+#define R88_STUB_SIZE	15
+
+/* A stub's target: an offset in an input section.  */
+struct r88_stub
+{
+  asection *sec;
+  bfd_vma offset;
+  unsigned int index;		/* Its place in .bank_stubs.  */
+  const char *name;		/* For messages and the stub's symbol.  */
+};
+
+struct r88_link_hash_table
+{
+  struct elf_link_hash_table elf;
+  asection *stub_sec;		/* .bank_stubs, from ld.  */
+  htab_t stubs;			/* struct r88_stub, by target.  */
+  struct r88_stub **list;	/* By index.  */
+  unsigned int nstubs, list_alloc;
+};
+
+#define r88_hash_table(info)					\
+  (elf_hash_table_id (elf_hash_table (info)) == R88_ELF_DATA		\
+   ? (struct r88_link_hash_table *) (info)->hash : NULL)
+
+static hashval_t
+r88_stub_hash (const void *p)
+{
+  const struct r88_stub *e = (const struct r88_stub *) p;
+
+  return htab_hash_pointer (e->sec) ^ (hashval_t) (e->offset * 31);
+}
+
+static int
+r88_stub_eq (const void *a, const void *b)
+{
+  const struct r88_stub *x = (const struct r88_stub *) a;
+  const struct r88_stub *y = (const struct r88_stub *) b;
+
+  return x->sec == y->sec && x->offset == y->offset;
+}
+
+static void
+r88_link_hash_table_free (bfd *obfd)
+{
+  struct r88_link_hash_table *htab
+    = (struct r88_link_hash_table *) obfd->link.hash;
+
+  if (htab->stubs != NULL)
+    htab_delete (htab->stubs);
+  free (htab->list);
+  _bfd_elf_link_hash_table_free (obfd);
+}
+
+static struct bfd_link_hash_table *
+r88_link_hash_table_create (bfd *abfd)
+{
+  struct r88_link_hash_table *htab = bfd_zmalloc (sizeof (*htab));
+
+  if (htab == NULL)
+    return NULL;
+  if (!_bfd_elf_link_hash_table_init (&htab->elf, abfd,
+				      _bfd_elf_link_hash_newfunc,
+				      sizeof (struct elf_link_hash_entry)))
+    {
+      free (htab);
+      return NULL;
+    }
+  htab->elf.root.hash_table_free = r88_link_hash_table_free;
+  return &htab->elf.root;
+}
+
+/* Whether output section SEC is a code bank: .bank<digits>.  */
+
+static bool
+r88_is_bank (const asection *sec)
+{
+  const char *p;
+
+  if (sec == NULL || sec->name == NULL || !startswith (sec->name, ".bank"))
+    return false;
+  p = sec->name + 5;
+  if (*p == 0)
+    return false;
+  for (; *p != 0; p++)
+    if (!ISDIGIT (*p))
+      return false;
+  return true;
+}
+
+/* What a relocation in INPUT_SECTION of ABFD points at: the section and
+   offset of S + A, whether S is a function, and a name for messages.
+   False if it points at nothing that can be in a bank.  */
+
+static bool
+r88_reloc_target (bfd *abfd, Elf_Internal_Sym *local_syms,
+		  const Elf_Internal_Rela *rel, asection **secp,
+		  bfd_vma *offsetp, bool *is_funcp, const char **namep)
+{
+  Elf_Internal_Shdr *symtab_hdr = &elf_symtab_hdr (abfd);
+  unsigned long r_symndx = ELF32_R_SYM (rel->r_info);
+
+  if (r_symndx < symtab_hdr->sh_info)
+    {
+      Elf_Internal_Sym *isym;
+
+      if (local_syms == NULL)
+	return false;
+      isym = local_syms + r_symndx;
+      *secp = bfd_section_from_elf_index (abfd, isym->st_shndx);
+      if (*secp == NULL)
+	return false;
+      *offsetp = (ELF_ST_TYPE (isym->st_info) == STT_SECTION
+		  ? 0 : isym->st_value) + rel->r_addend;
+      *is_funcp = ELF_ST_TYPE (isym->st_info) == STT_FUNC;
+      *namep = bfd_elf_string_from_elf_section (abfd, symtab_hdr->sh_link,
+						isym->st_name);
+      if (*namep == NULL || **namep == 0)
+	*namep = bfd_section_name (*secp);
+    }
+  else
+    {
+      struct elf_link_hash_entry *h
+	= elf_sym_hashes (abfd)[r_symndx - symtab_hdr->sh_info];
+
+      while (h->root.type == bfd_link_hash_indirect
+	     || h->root.type == bfd_link_hash_warning)
+	h = (struct elf_link_hash_entry *) h->root.u.i.link;
+      if (h->root.type != bfd_link_hash_defined
+	  && h->root.type != bfd_link_hash_defweak)
+	return false;
+      *secp = h->root.u.def.section;
+      *offsetp = h->root.u.def.value + rel->r_addend;
+      *is_funcp = h->type == STT_FUNC;
+      *namep = h->root.root.string;
+    }
+  return (*secp)->output_section != NULL;
+}
+
+/* Whether a relocation of type R_TYPE in INPUT_SECTION to the target in
+   SEC goes through a stub.  */
+
+static bool
+r88_needs_stub (int r_type, asection *input_section, asection *sec,
+		bool is_func)
+{
+  if (!r88_is_bank (sec->output_section))
+    return false;
+  switch (r_type)
+    {
+    case R_R88_CALL16:
+      return input_section->output_section != sec->output_section;
+    case R_R88_16:
+    case R_R88_LO8:
+    case R_R88_HI8:
+      return is_func;
+    default:
+      return false;
+    }
+}
+
+static struct r88_stub *
+r88_find_stub (struct r88_link_hash_table *htab, asection *sec,
+	       bfd_vma offset)
+{
+  struct r88_stub key;
+
+  if (htab == NULL || htab->stubs == NULL)
+    return NULL;
+  key.sec = sec;
+  key.offset = offset;
+  return (struct r88_stub *) htab_find (htab->stubs, &key);
+}
+
+/* Called by ld before addresses are assigned, with the input section that
+   holds the stubs.  Finds every reference that needs a stub, and sizes
+   STUB_SEC for them.  */
+
+/* Name a place in .bank_stubs, for disassembly and debuggers: a local
+   function symbol, as ARM names its veneers.  */
+
+static bool
+r88_stub_symbol (struct bfd_link_info *info, asection *s, const char *name,
+		 unsigned int index, bfd_vma value)
+{
+  struct bfd_link_hash_entry *bh = NULL;
+  struct elf_link_hash_entry *h;
+  char *tmp = NULL;
+
+  if (bfd_link_hash_lookup (info->hash, name, false, false, false) != NULL)
+    {
+      /* Two local functions with the same name, in different files.  */
+      tmp = bfd_malloc (strlen (name) + 16);
+      if (tmp == NULL)
+	return false;
+      sprintf (tmp, "%s.%u", name, index);
+      name = tmp;
+    }
+  if (!_bfd_generic_link_add_one_symbol (info, s->owner, name, BSF_GLOBAL, s,
+					 value, NULL, true, false, &bh))
+    {
+      free (tmp);
+      return false;
+    }
+  h = (struct elf_link_hash_entry *) bh;
+  h->type = ELF_ST_INFO (STB_LOCAL, STT_FUNC);
+  h->forced_local = 1;
+  free (tmp);
+  return true;
+}
+
+bool
+elf32_r88_size_stubs (bfd *output_bfd ATTRIBUTE_UNUSED,
+		      struct bfd_link_info *info, asection *stub_sec)
+{
+  struct r88_link_hash_table *htab = r88_hash_table (info);
+  bfd *ibfd;
+
+  if (htab == NULL)
+    return true;
+  htab->stub_sec = stub_sec;
+  if (htab->stubs == NULL)
+    {
+      htab->stubs = htab_try_create (64, r88_stub_hash, r88_stub_eq, free);
+      if (htab->stubs == NULL)
+	return false;
+    }
+
+  for (ibfd = info->input_bfds; ibfd != NULL; ibfd = ibfd->link.next)
+    {
+      Elf_Internal_Shdr *symtab_hdr;
+      Elf_Internal_Sym *local_syms = NULL;
+      asection *isec;
+
+      if (bfd_get_flavour (ibfd) != bfd_target_elf_flavour
+	  || elf_elfheader (ibfd)->e_machine != EM_R88)
+	continue;
+      symtab_hdr = &elf_symtab_hdr (ibfd);
+      if (symtab_hdr->sh_info != 0)
+	{
+	  local_syms = (Elf_Internal_Sym *) symtab_hdr->contents;
+	  if (local_syms == NULL)
+	    local_syms = bfd_elf_get_elf_syms (ibfd, symtab_hdr,
+					       symtab_hdr->sh_info, 0,
+					       NULL, NULL, NULL);
+	  if (local_syms == NULL)
+	    return false;
+	}
+
+      for (isec = ibfd->sections; isec != NULL; isec = isec->next)
+	{
+	  Elf_Internal_Rela *relocs, *rel, *relend;
+
+	  if ((isec->flags & SEC_RELOC) == 0 || isec->reloc_count == 0
+	      || (isec->flags & SEC_ALLOC) == 0
+	      || isec->output_section == NULL
+	      || bfd_is_abs_section (isec->output_section)
+	      || discarded_section (isec))
+	    continue;
+	  relocs = _bfd_elf_link_read_relocs (ibfd, isec, NULL, NULL,
+					      info->keep_memory);
+	  if (relocs == NULL)
+	    return false;
+	  relend = relocs + isec->reloc_count;
+	  for (rel = relocs; rel < relend; rel++)
+	    {
+	      int r_type = ELF32_R_TYPE (rel->r_info);
+	      asection *sec;
+	      bfd_vma offset;
+	      bool is_func;
+	      const char *name;
+	      struct r88_stub key, *e;
+	      void **slot;
+
+	      if (!r88_reloc_target (ibfd, local_syms, rel, &sec, &offset,
+				     &is_func, &name)
+		  || !r88_needs_stub (r_type, isec, sec, is_func))
+		continue;
+	      key.sec = sec;
+	      key.offset = offset;
+	      slot = htab_find_slot (htab->stubs, &key, INSERT);
+	      if (slot == NULL)
+		return false;
+	      if (*slot != NULL)
+		continue;
+	      e = (struct r88_stub *) bfd_malloc (sizeof (*e));
+	      if (e == NULL)
+		return false;
+	      *e = key;
+	      e->index = htab->nstubs++;
+	      e->name = name;
+	      *slot = e;
+	      if (htab->nstubs > htab->list_alloc)
+		{
+		  htab->list_alloc = htab->list_alloc ? htab->list_alloc * 2
+						      : 64;
+		  htab->list = bfd_realloc (htab->list, htab->list_alloc
+						     * sizeof (*htab->list));
+		  if (htab->list == NULL)
+		    return false;
+		}
+	      htab->list[e->index] = e;
+	    }
+	  if (elf_section_data (isec)->relocs != relocs)
+	    free (relocs);
+	}
+      if (local_syms != NULL && symtab_hdr->contents != (unsigned char *) local_syms)
+	free (local_syms);
+    }
+
+  stub_sec->size = htab->nstubs ? R88_COMMON_SIZE
+				  + htab->nstubs * R88_STUB_SIZE : 0;
+  if (htab->nstubs != 0)
+    {
+      unsigned int i;
+
+      if (!r88_stub_symbol (info, stub_sec, "__r88_bank_save", 0, 0)
+	  || !r88_stub_symbol (info, stub_sec, "__r88_bank_ret", 0,
+			       R88_SAVE_SIZE))
+	return false;
+      for (i = 0; i < htab->nstubs; i++)
+	{
+	  const char *name = htab->list[i]->name;
+	  char *sym = bfd_malloc (strlen (name) + sizeof "__bank_stub_");
+	  bool ok;
+
+	  if (sym == NULL)
+	    return false;
+	  sprintf (sym, "__bank_stub_%s", name);
+	  ok = r88_stub_symbol (info, stub_sec, sym, i,
+				R88_COMMON_SIZE + i * R88_STUB_SIZE);
+	  free (sym);
+	  if (!ok)
+	    return false;
+	}
+    }
+  return true;
+}
+
+static bfd_vma
+r88_stub_vma (struct r88_link_hash_table *htab, const struct r88_stub *e)
+{
+  return (htab->stub_sec->output_section->vma + htab->stub_sec->output_offset
+	  + R88_COMMON_SIZE + e->index * R88_STUB_SIZE);
+}
+
+static bfd_byte *
+r88_put_abs (bfd_byte *p, int opcode, bfd_vma addr)
+{
+  p[0] = opcode;
+  p[1] = addr & 0xff;
+  p[2] = (addr >> 8) & 0xff;
+  return p + 3;
+}
+
+/* An absolute access to the second byte of the page register, or NOPs
+   when the register is one byte.  */
+
+static bfd_byte *
+r88_put_sel_hi (bfd_byte *p, int opcode, bfd_vma sel, int width)
+{
+  if (width == 2)
+    return r88_put_abs (p, opcode, sel + 1);
+  memset (p, R88_OP_NOP, 3);
+  return p + 3;
+}
+
+/* Called by ld once addresses and the script's symbols are final: writes
+   .bank_stubs.  */
+
+bool
+elf32_r88_build_stubs (struct bfd_link_info *info)
+{
+  struct r88_link_hash_table *htab = r88_hash_table (info);
+  asection *s;
+  bfd_byte *p;
+  bfd_vma sel, width, base, save, ret;
+  unsigned int i;
+
+  if (htab == NULL || htab->stub_sec == NULL || htab->nstubs == 0)
+    return true;
+  s = htab->stub_sec;
+  if (!r88_page_param (info, "__bank_select", &sel)
+      || !r88_page_param (info, "__bank_select_width", &width)
+      || (width != 1 && width != 2))
+    {
+      _bfd_error_handler
+	(_("calls into code banks need __bank_select and __bank_select_width"
+	   " (1 or 2), which the board's linker script defines"));
+      bfd_set_error (bfd_error_bad_value);
+      return false;
+    }
+  s->contents = (bfd_byte *) bfd_zalloc (s->owner, s->size);
+  if (s->contents == NULL)
+    return false;
+  s->alloced = 1;
+  base = s->output_section->vma + s->output_offset;
+  save = base;
+  ret = base + R88_SAVE_SIZE;
+  p = s->contents;
+
+  /* __r88_bank_save.  On entry: [ret to the stub, F0..F3, ret], with the
+     page P after the stub's jsr.  Puts the window's page in F0-F1, maps P,
+     and returns past P with A, B and C as they were.  */
+  *p++ = R88_OP_PHA;
+  *p++ = R88_OP_PHB;
+  *p++ = R88_OP_PHC;			/* C+0 B+1 A+2 r+3 F0+5 */
+  *p++ = R88_OP_LBCS;
+  for (i = 0; i < 5; i++)
+    *p++ = R88_OP_INC_BC;		/* BC = &F0 */
+  p = r88_put_abs (p, R88_OP_LDA_ABS, sel);
+  *p++ = R88_OP_STA_IND;
+  *p++ = R88_OP_INC_BC;			/* &F1 */
+  p = r88_put_sel_hi (p, R88_OP_LDA_ABS, sel, width);
+  *p++ = width == 2 ? R88_OP_STA_IND : R88_OP_NOP;
+  for (i = 0; i < 3; i++)
+    *p++ = R88_OP_DEC_BC;		/* &r: return past P */
+  *p++ = R88_OP_LDA_IND;
+  *p++ = R88_OP_ADD_IMM;
+  *p++ = 2;
+  *p++ = R88_OP_STA_IND;
+  *p++ = R88_OP_INC_BC;
+  *p++ = R88_OP_LDA_IND;
+  *p++ = R88_OP_ADCZ;
+  *p++ = R88_OP_STA_IND;
+  *p++ = R88_OP_DEC_BC;			/* BC = r + 2 */
+  *p++ = R88_OP_LDA_IND;
+  *p++ = R88_OP_INC_BC;
+  *p++ = R88_OP_LDB_IND;
+  *p++ = R88_OP_LDC_A;
+  *p++ = R88_OP_DEC_BC;
+  *p++ = R88_OP_DEC_BC;			/* BC = r: P */
+  *p++ = R88_OP_LDA_IND;
+  p = r88_put_abs (p, R88_OP_STA_ABS, sel);
+  *p++ = R88_OP_INC_BC;
+  *p++ = R88_OP_LDA_IND;
+  p = r88_put_sel_hi (p, R88_OP_STA_ABS, sel, width);
+  *p++ = R88_OP_PLC;
+  *p++ = R88_OP_PLB;
+  *p++ = R88_OP_PLA;
+  *p++ = R88_OP_RTS;
+  BFD_ASSERT (p == s->contents + R88_SAVE_SIZE);
+
+  /* __r88_bank_ret.  On entry: [F0..F3, ret], the callee's results in the
+     registers.  Maps the page in F0-F1 back, makes F0-F3 an RTI frame of
+     the results (C, B, A, P) and returns with RTI.  */
+  *p++ = R88_OP_PHP;
+  *p++ = R88_OP_PHA;
+  *p++ = R88_OP_PHB;
+  *p++ = R88_OP_PHC;			/* C+0 B+1 A+2 P+3 F0+4 */
+  *p++ = R88_OP_LBCS;
+  for (i = 0; i < 4; i++)
+    *p++ = R88_OP_INC_BC;		/* &F0 */
+  *p++ = R88_OP_LDA_IND;
+  p = r88_put_abs (p, R88_OP_STA_ABS, sel);
+  if (width == 2)
+    {
+      *p++ = R88_OP_INC_BC;
+      *p++ = R88_OP_LDA_IND;
+      p = r88_put_abs (p, R88_OP_STA_ABS, sel + 1);
+      *p++ = R88_OP_DEC_BC;
+    }
+  else
+    {
+      memset (p, R88_OP_NOP, 6);
+      p += 6;
+    }
+  for (i = 0; i < 4; i++)
+    {
+      *p++ = R88_OP_PLA;		/* C, B, A, P in turn */
+      *p++ = R88_OP_STA_IND;		/* into F0, F1, F2, F3 */
+      if (i < 3)
+	*p++ = R88_OP_INC_BC;
+    }
+  *p++ = R88_OP_RTI;
+  BFD_ASSERT (p == s->contents + R88_COMMON_SIZE);
+
+  for (i = 0; i < htab->nstubs; i++)
+    {
+      struct r88_stub *e = htab->list[i];
+      asection *sec = e->sec;
+      bfd_vma target = sec->output_section->vma + sec->output_offset
+		       + e->offset;
+      bfd_vma page;
+
+      if (!r88_page (info, sec->owner, sec, target, &page))
+	return false;
+      p = s->contents + R88_COMMON_SIZE + i * R88_STUB_SIZE;
+      p[0] = p[1] = p[2] = p[3] = R88_OP_PHP;
+      p = r88_put_abs (p + 4, R88_OP_JSR, save);
+      *p++ = page & 0xff;
+      *p++ = (page >> 8) & 0xff;
+      p = r88_put_abs (p, R88_OP_JSR, target);
+      r88_put_abs (p, R88_OP_JMP, ret);
+    }
+  return true;
+}
+
 static int
 r88_elf_relocate_section (struct bfd_link_info *info,
 			  bfd *input_bfd,
@@ -189,6 +748,7 @@ r88_elf_relocate_section (struct bfd_link_info *info,
 {
   Elf_Internal_Shdr *symtab_hdr = &elf_symtab_hdr (input_bfd);
   struct elf_link_hash_entry **sym_hashes = elf_sym_hashes (input_bfd);
+  struct r88_link_hash_table *htab = r88_hash_table (info);
   Elf_Internal_Rela *rel;
   Elf_Internal_Rela *relend = relocs + input_section->reloc_count;
   bool ok = true;
@@ -201,9 +761,11 @@ r88_elf_relocate_section (struct bfd_link_info *info,
       Elf_Internal_Sym *sym = NULL;
       asection *sec = NULL;
       struct elf_link_hash_entry *h = NULL;
-      bfd_vma relocation;
+      bfd_vma relocation, addend;
       bfd_reloc_status_type r;
       const char *name;
+      char namebuf[128];
+      bool is_func;
 
       if (r_type < 0 || r_type >= (int) R_R88_max)
 	{
@@ -224,8 +786,18 @@ r88_elf_relocate_section (struct bfd_link_info *info,
 	  name = bfd_elf_string_from_elf_section (input_bfd,
 						  symtab_hdr->sh_link,
 						  sym->st_name);
-	  if (name == NULL || *name == 0)
-	    name = bfd_section_name (sec);
+	  if (name == NULL || *name == 0
+	      || ELF_ST_TYPE (sym->st_info) == STT_SECTION)
+	    {
+	      /* A local label that gas turned into its section and an
+		 offset (relative operands' addends are the offset - 1).  */
+	      bfd_vma off = rel->r_addend + (r_type == R_R88_PCREL8);
+
+	      snprintf (namebuf, sizeof namebuf, "%s+%#" PRIx64,
+			bfd_section_name (sec), (uint64_t) off);
+	      name = namebuf;
+	    }
+	  is_func = ELF_ST_TYPE (sym->st_info) == STT_FUNC;
 	}
       else
 	{
@@ -236,6 +808,7 @@ r88_elf_relocate_section (struct bfd_link_info *info,
 				   h, sec, relocation,
 				   unresolved_reloc, warned, ignored);
 	  name = h->root.root.string;
+	  is_func = h->type == STT_FUNC;
 	}
 
       if (sec != NULL && discarded_section (sec))
@@ -246,6 +819,63 @@ r88_elf_relocate_section (struct bfd_link_info *info,
       if (bfd_link_relocatable (info))
 	continue;
 
+      addend = rel->r_addend;
+      if (sec != NULL && sec->output_section != NULL
+	  && r88_is_bank (sec->output_section)
+	  && sec->output_section != input_section->output_section)
+	{
+	  /* A reference into a bank from outside it.  */
+	  bfd_vma offset = relocation + addend - sec->output_section->vma
+			   - sec->output_offset;
+
+	  if (r88_needs_stub (r_type, input_section, sec, is_func))
+	    {
+	      struct r88_stub *e = r88_find_stub (htab, sec, offset);
+
+	      if (e == NULL)
+		{
+		  _bfd_error_handler
+		    /* xgettext:c-format */
+		    (_("%pB(%pA+%#" PRIx64 "): no bank stub for %s"),
+		     input_bfd, input_section, (uint64_t) rel->r_offset,
+		     name);
+		  ok = false;
+		  continue;
+		}
+	      relocation = r88_stub_vma (htab, e);
+	      addend = 0;
+	    }
+	  else if (r_type == R_R88_PCREL8 || r_type == R_R88_16
+		   || r_type == R_R88_LO8 || r_type == R_R88_HI8
+		   || r_type == R_R88_8)
+	    {
+	      _bfd_error_handler
+		/* xgettext:c-format */
+		(_("%pB(%pA+%#" PRIx64 "): %s is in the code bank %s, so it"
+		   " can only be %s from that bank"),
+		 input_bfd, input_section, (uint64_t) rel->r_offset, name,
+		 sec->output_section->name,
+		 r_type == R_R88_PCREL8 ? "reached by a relative branch"
+					: "addressed (except as a function)");
+	      ok = false;
+	      continue;
+	    }
+	}
+      else if (r_type == R_R88_PCREL8 && sec != NULL
+	       && sec->output_section != NULL
+	       && r88_is_bank (input_section->output_section)
+	       && sec->output_section != input_section->output_section)
+	{
+	  _bfd_error_handler
+	    /* xgettext:c-format */
+	    (_("%pB(%pA+%#" PRIx64 "): a relative branch in the code bank %s"
+	       " can't reach %s, outside it"),
+	     input_bfd, input_section, (uint64_t) rel->r_offset,
+	     input_section->output_section->name, name);
+	  ok = false;
+	  continue;
+	}
+
       switch (r_type)
 	{
 	case R_R88_PAGE16:
@@ -254,8 +884,7 @@ r88_elf_relocate_section (struct bfd_link_info *info,
 	  {
 	    bfd_vma page;
 
-	    if (!r88_page (info, input_bfd, sec, relocation + rel->r_addend,
-			   &page))
+	    if (!r88_page (info, input_bfd, sec, relocation + addend, &page))
 	      {
 		ok = false;
 		continue;
@@ -268,7 +897,7 @@ r88_elf_relocate_section (struct bfd_link_info *info,
 	default:
 	  r = _bfd_final_link_relocate (howto, input_bfd, input_section,
 					contents, rel->r_offset, relocation,
-					rel->r_addend);
+					addend);
 	  break;
 	}
 
@@ -340,6 +969,7 @@ r88_elf_print_private_bfd_data (bfd *abfd, void *ptr)
 
 #define ELF_ARCH		bfd_arch_r88
 #define ELF_MACHINE_CODE	EM_R88
+#define ELF_TARGET_ID		R88_ELF_DATA
 #define ELF_MAXPAGESIZE		1
 #define ELF_COMMONPAGESIZE	1
 
@@ -352,6 +982,7 @@ r88_elf_print_private_bfd_data (bfd *abfd, void *ptr)
 #define elf_backend_can_gc_sections		1
 #define elf_backend_rela_normal			1
 
+#define bfd_elf32_bfd_link_hash_table_create	r88_link_hash_table_create
 #define bfd_elf32_bfd_reloc_type_lookup		r88_reloc_type_lookup
 #define bfd_elf32_bfd_reloc_name_lookup		r88_reloc_name_lookup
 #define bfd_elf32_bfd_merge_private_bfd_data	r88_elf_merge_private_bfd_data

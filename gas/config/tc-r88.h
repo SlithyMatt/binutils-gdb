@@ -68,6 +68,12 @@ extern void r88_cons_fix_new (fragS *, int, unsigned int, expressionS *);
 #define md_pcrel_from(FIXP) \
   ((FIXP)->fx_where + (FIXP)->fx_frag->fr_address)
 
+/* Keep relocations against functions on the function's own symbol, not
+   its section's: ld sends references to a banked function's address
+   through a bank stub, and must see that it is a function.  */
+#define tc_fix_adjustable(FIX) r88_fix_adjustable (FIX)
+extern bool r88_fix_adjustable (struct fix *);
+
 /* PAGE() of an absolute address still needs the linker, which knows the
    board's page size.  */
 #define TC_FORCE_RELOCATION_ABS(FIX) \
