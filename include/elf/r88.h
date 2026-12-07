@@ -40,7 +40,13 @@ START_RELOC_NUMBERS (elf_r88_reloc_type)
   RELOC_NUMBER (R_R88_PAGE_HI8, 10)
 END_RELOC_NUMBERS (R_R88_max)
 
-/* e_flags: bits 0-7 are the ISA extensions an object needs.  */
+/* e_flags: bits 0-7 are the ISA extensions an object needs, bits 24-31
+   the ABI version (0 for ABI and ELF v0), and bits 8-23 are reserved.  */
 #define EF_R88_ISA_EXT_MASK	0x000000ff
+#define EF_R88_RESERVED_MASK	0x00ffff00
+#define EF_R88_ABI_MASK		0xff000000
+#define EF_R88_ABI_SHIFT	24
+#define EF_R88_ABI_V0		0
+#define EF_R88_ABI_CURRENT	EF_R88_ABI_V0
 
 #endif /* _ELF_R88_H */

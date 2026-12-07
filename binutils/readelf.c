@@ -5632,6 +5632,24 @@ get_machine_flags (Filedata * filedata, unsigned e_flags, unsigned e_machine)
 	  out = decode_MSP430_machine_flags (out, e_flags);
 	  break;
 
+	case EM_R88:
+	  {
+	    char r88buf[64];
+
+	    snprintf (r88buf, sizeof r88buf, ", ABI v%u",
+		      (e_flags & EF_R88_ABI_MASK) >> EF_R88_ABI_SHIFT);
+	    strcat (buf, r88buf);
+	    if (e_flags & EF_R88_ISA_EXT_MASK)
+	      {
+		snprintf (r88buf, sizeof r88buf, ", ISA extensions %#x",
+			  e_flags & EF_R88_ISA_EXT_MASK);
+		strcat (buf, r88buf);
+	      }
+	    if (e_flags & EF_R88_RESERVED_MASK)
+	      strcat (buf, ", unknown flags");
+	  }
+	  break;
+
 	case EM_Z80:
 	  out = decode_Z80_machine_flags (out, e_flags);
 	  break;

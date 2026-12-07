@@ -895,6 +895,22 @@ r88_elf_relocate_section (struct bfd_link_info *info,
 	  break;
 
 	default:
+	  if (r_type == R_R88_8 || r_type == R_R88_16
+	      || r_type == R_R88_CALL16)
+	    {
+	      /* docs/ELF.md: the value must fit the field as a signed or an
+		 unsigned number, which is narrower than BFD's bitfield
+		 check (that takes -256 for a byte).  */
+	      int32_t v = (int32_t) (relocation + addend);
+	      int32_t lo = r_type == R_R88_8 ? -128 : -32768;
+	      int32_t hi = r_type == R_R88_8 ? 255 : 65535;
+
+	      if (v < lo || v > hi)
+		{
+		  r = bfd_reloc_overflow;
+		  break;
+		}
+	    }
 	  r = _bfd_final_link_relocate (howto, input_bfd, input_section,
 					contents, rel->r_offset, relocation,
 					addend);
@@ -937,15 +953,41 @@ r88_elf_relocate_section (struct bfd_link_info *info,
   (bfd_get_flavour (bfd) == bfd_target_elf_flavour			\
    && elf_elfheader (bfd)->e_machine == EM_R88)
 
-/* The objects' ISA extension bits are ORed together.  */
+/* The objects' ISA extension bits are ORed together. Objects must have
+   this ABI version, and no bit this ld doesn't know.  */
 
 static bool
 r88_elf_merge_private_bfd_data (bfd *ibfd, struct bfd_link_info *info)
 {
   bfd *obfd = info->output_bfd;
+  flagword flags;
+  unsigned int abi;
 
-  if (!is_r88_elf (ibfd) || !is_r88_elf (obfd))
+  /* The output's e_machine isn't set until it is written.  */
+  if (!is_r88_elf (ibfd)
+      || bfd_get_flavour (obfd) != bfd_target_elf_flavour
+      || bfd_get_arch (obfd) != bfd_arch_r88)
     return true;
+  flags = elf_elfheader (ibfd)->e_flags;
+  abi = (flags & EF_R88_ABI_MASK) >> EF_R88_ABI_SHIFT;
+  if (abi != EF_R88_ABI_CURRENT)
+    {
+      _bfd_error_handler
+	/* xgettext:c-format */
+	(_("%pB: uses Rocket88 ABI version %u, and this linker knows %u"),
+	 ibfd, abi, (unsigned) EF_R88_ABI_CURRENT);
+      bfd_set_error (bfd_error_bad_value);
+      return false;
+    }
+  if (flags & EF_R88_RESERVED_MASK)
+    {
+      _bfd_error_handler
+	/* xgettext:c-format */
+	(_("%pB: has e_flags %#x, with bits this linker doesn't know"),
+	 ibfd, (unsigned) flags);
+      bfd_set_error (bfd_error_bad_value);
+      return false;
+    }
   if (!elf_flags_init (obfd))
     {
       elf_flags_init (obfd) = true;
@@ -962,7 +1004,9 @@ r88_elf_print_private_bfd_data (bfd *abfd, void *ptr)
   FILE *file = (FILE *) ptr;
 
   _bfd_elf_print_private_bfd_data (abfd, ptr);
-  fprintf (file, _("ISA extensions: %#x\n"),
+  fprintf (file, _("ABI version %u, ISA extensions: %#x\n"),
+	   (unsigned) ((elf_elfheader (abfd)->e_flags & EF_R88_ABI_MASK)
+		       >> EF_R88_ABI_SHIFT),
 	   (unsigned) (elf_elfheader (abfd)->e_flags & EF_R88_ISA_EXT_MASK));
   return true;
 }
