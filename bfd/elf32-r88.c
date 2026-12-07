@@ -820,9 +820,12 @@ r88_elf_relocate_section (struct bfd_link_info *info,
 	continue;
 
       addend = rel->r_addend;
+      /* Debugging information (not loaded) gets a banked symbol's address
+	 in the bank window, without a stub.  */
       if (sec != NULL && sec->output_section != NULL
 	  && r88_is_bank (sec->output_section)
-	  && sec->output_section != input_section->output_section)
+	  && sec->output_section != input_section->output_section
+	  && (input_section->flags & SEC_ALLOC) != 0)
 	{
 	  /* A reference into a bank from outside it.  */
 	  bfd_vma offset = relocation + addend - sec->output_section->vma
