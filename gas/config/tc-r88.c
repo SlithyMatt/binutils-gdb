@@ -74,6 +74,12 @@ struct r88_relax
 {
   expressionS exp;
   const struct r88_opcode *op;
+  const struct r88_opcode *long_op;
+  enum
+  {
+    R88_RELAX_IMMEDIATE,
+    R88_RELAX_BRANCH
+  } kind;
 };
 
 int
@@ -331,6 +337,26 @@ r88_known_value (const expressionS *exp, offsetT *val)
     }
 }
 
+static bool
+r88_branch_displacement (const expressionS *exp, segT segment, fragS *fragP,
+			 offsetT *displacement)
+{
+  symbolS *sym;
+
+  if (exp->X_op != O_symbol || exp->X_add_symbol == NULL
+      || exp->X_op_symbol != NULL)
+    return false;
+
+  sym = exp->X_add_symbol;
+  resolve_symbol_value (sym);
+  if (S_GET_SEGMENT (sym) != segment)
+    return false;
+
+  *displacement = S_GET_VALUE (sym) + exp->X_add_number
+		  - (fragP->fr_address + fragP->fr_fix + 2);
+  return true;
+}
+
 static void
 r88_check_byte (offsetT v)
 {
@@ -403,6 +429,8 @@ emit_immediate (const struct r88_opcode *op, expressionS *exp)
 
       r->exp = *exp;
       r->op = op;
+      r->long_op = NULL;
+      r->kind = R88_RELAX_IMMEDIATE;
       frag_var (rs_machine_dependent, 2, 0, 0, NULL, 0, (char *) r);
       return;
     }
@@ -448,6 +476,29 @@ emit_relative (const struct r88_opcode *op, expressionS *exp)
   if (exp->X_op >= O_md1 && exp->X_op <= O_md5)
     {
       as_bad (_("lo(), hi() and page() can't be a branch target"));
+      return;
+    }
+  if (strcmp (op->name, "jmpr") == 0 || strcmp (op->name, "jsrr") == 0)
+    {
+      struct r88_relax *r = XNEW (struct r88_relax);
+      struct r88_forms *forms;
+      const char *long_name = strcmp (op->name, "jsrr") == 0 ? "jsr" : "jmp";
+      int i;
+
+      forms = str_hash_find (r88_hash, long_name);
+      gas_assert (forms != NULL);
+      r->long_op = NULL;
+      for (i = 0; i < forms->n; i++)
+	if (forms->op[i]->operand == R88_OPND_ABS16)
+	  {
+	    r->long_op = forms->op[i];
+	    break;
+	  }
+      gas_assert (r->long_op != NULL);
+      r->exp = *exp;
+      r->op = op;
+      r->kind = R88_RELAX_BRANCH;
+      frag_var (rs_machine_dependent, 3, 0, 0, NULL, 0, (char *) r);
       return;
     }
   p = frag_more (2);
@@ -601,13 +652,39 @@ md_assemble (char *str)
 }
 
 int
-md_estimate_size_before_relax (fragS *fragP, segT segment ATTRIBUTE_UNUSED)
+md_estimate_size_before_relax (fragS *fragP, segT segment)
 {
   struct r88_relax *r = (struct r88_relax *) fragP->fr_opcode;
   offsetT v;
 
+  if (r->kind == R88_RELAX_BRANCH)
+    {
+      offsetT displacement;
+      fragP->fr_var = r88_branch_displacement (&r->exp, segment, fragP,
+					       &displacement) ? 2 : 3;
+      return fragP->fr_var;
+    }
+
   fragP->fr_var = r88_known_value (&r->exp, &v) && v == 0 ? 1 : 2;
   return fragP->fr_var;
+}
+
+long
+r88_relax_frag (segT segment, fragS *fragP, long stretch ATTRIBUTE_UNUSED)
+{
+  struct r88_relax *r = (struct r88_relax *) fragP->fr_opcode;
+  offsetT displacement;
+
+  if (r->kind != R88_RELAX_BRANCH || fragP->fr_var != 2)
+    return 0;
+
+  if (!r88_branch_displacement (&r->exp, segment, fragP, &displacement)
+      || displacement < -128 || displacement > 127)
+    {
+      fragP->fr_var = 3;
+      return 1;
+    }
+  return 0;
 }
 
 void
@@ -618,7 +695,38 @@ md_convert_frag (bfd *abfd ATTRIBUTE_UNUSED, segT sec ATTRIBUTE_UNUSED,
   char *p = fragP->fr_literal + fragP->fr_fix;
   offsetT v;
 
-  if (fragP->fr_var == 1)
+  if (r->kind == R88_RELAX_BRANCH)
+    {
+      if (fragP->fr_var == 2)
+	{
+	  expressionS exp = r->exp;
+	  p[0] = r->op->opcode;
+	  p[1] = 0;
+	  /* Relative to the next instruction, which follows the offset byte.  */
+	  exp.X_add_number -= 1;
+	  fix_new_exp (fragP, fragP->fr_fix + 1, 1, &exp, true,
+		       BFD_RELOC_8_PCREL);
+	}
+      else
+	{
+	  p[0] = r->long_op->opcode;
+	  if (r->exp.X_op == O_constant)
+	    {
+	      v = r->exp.X_add_number;
+	      if (v < -32768 || v > 65535)
+		as_bad (_("address %" PRId64 " is out of range"), (int64_t) v);
+	      md_number_to_chars (p + 1, v, 2);
+	    }
+	  else
+	    {
+	      p[1] = p[2] = 0;
+	      fix_new_exp (fragP, fragP->fr_fix + 1, 2, &r->exp, false,
+			   (r->long_op->flags & R88_F_CALL)
+			     ? BFD_RELOC_R88_CALL16 : BFD_RELOC_16);
+	    }
+	}
+    }
+  else if (fragP->fr_var == 1)
     p[0] = r->op->zero;
   else
     {

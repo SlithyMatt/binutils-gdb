@@ -40,9 +40,10 @@
 #define md_section_align(SEGMENT, SIZE) (SIZE)
 #define md_operand(X)
 
-/* Instructions don't change size once md_estimate_size_before_relax has
-   chosen the Zero mode form or the immediate one.  */
-#define md_relax_frag(SEGMENT, FRAGP, STRETCH) 0
+/* Relative jumps and calls widen when their target is out of range.  */
+#define md_relax_frag(SEGMENT, FRAGP, STRETCH) \
+  r88_relax_frag ((SEGMENT), (FRAGP), (STRETCH))
+extern long r88_relax_frag (segT, fragS *, long);
 
 /* 'A' character constants, as r88asm takes them.  */
 #define md_start_line_hook() r88_start_line_hook ()
