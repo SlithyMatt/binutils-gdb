@@ -468,6 +468,7 @@ static const struct
   { "a", R88_OPND_A },
   { "b", R88_OPND_B },
   { "c", R88_OPND_C },
+  { "p", R88_OPND_P },
   { "bc", R88_OPND_BC },
   { "dd", R88_OPND_DD },
   { "ee", R88_OPND_EE },

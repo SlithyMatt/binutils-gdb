@@ -34,7 +34,8 @@ enum r88_operand
   R88_OPND_IND_DD,	/* (dd) */
   R88_OPND_IMM8,	/* #expr: one byte */
   R88_OPND_ABS16,	/* expr: an address, two bytes, low first */
-  R88_OPND_REL8		/* label: a signed offset from the next instruction */
+  R88_OPND_REL8,		/* label: a signed offset from the next instruction */
+  R88_OPND_P		/* p, the flags (lda p) */
 };
 
 /* r88_opcode.flags  */

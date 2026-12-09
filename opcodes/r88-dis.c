@@ -32,6 +32,7 @@ static const char *const reg_names[] =
   [R88_OPND_A] = "a",
   [R88_OPND_B] = "b",
   [R88_OPND_C] = "c",
+  [R88_OPND_P] = "p",
   [R88_OPND_BC] = "bc",
   [R88_OPND_DD] = "dd",
   [R88_OPND_EE] = "ee",
@@ -101,6 +102,7 @@ print_insn_r88 (bfd_vma addr, struct disassemble_info *info)
     case R88_OPND_A:
     case R88_OPND_B:
     case R88_OPND_C:
+    case R88_OPND_P:
     case R88_OPND_BC:
     case R88_OPND_DD:
     case R88_OPND_EE:
