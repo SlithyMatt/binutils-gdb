@@ -4047,8 +4047,8 @@ case "${target}" in
     noconfigdirs="$noconfigdirs"
     ;;
   r88-*-*)
-    # No GDB or simulator port (yet).
-    noconfigdirs="$noconfigdirs gdb gdbserver sim"
+    # No simulator or gdbserver port (yet).
+    noconfigdirs="$noconfigdirs gdbserver sim"
     ;;
   h8300*-*-*)
     noconfigdirs="$noconfigdirs target-libgloss"

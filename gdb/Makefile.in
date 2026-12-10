@@ -854,6 +854,7 @@ ALL_TARGET_OBS = \
 	mn10300-tdep.o \
 	moxie-tdep.o \
 	msp430-tdep.o \
+	r88-tdep.o \
 	netbsd-tdep.o \
 	nds32-tdep.o \
 	obsd-tdep.o \
@@ -1906,6 +1907,7 @@ ALLDEPFILES = \
 	mips64-obsd-nat.c \
 	mips64-obsd-tdep.c \
 	msp430-tdep.c \
+	r88-tdep.c \
 	netbsd-nat.c \
 	netbsd-tdep.c \
 	nds32-tdep.c \

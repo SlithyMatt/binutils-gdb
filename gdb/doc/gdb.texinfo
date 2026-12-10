@@ -26852,6 +26852,7 @@ all uses of @value{GDBN} with the architecture, both native and cross.
 * S12Z::
 * AMD GPU::            @acronym{AMD} @acronym{GPU} architectures
 * RISC-V::
+* R88::
 @end menu
 
 @node AArch64
@@ -27929,6 +27930,37 @@ Show whether @value{GDBN} will refer to registers by their numeric names.
 
 @end table
 
+
+@node R88
+@subsection R88
+@cindex R88 support
+@cindex interrupt disable flag, R88
+@cindex single-stepping, R88
+
+On R88, single-stepping does not mask hardware interrupts.  If a maskable
+interrupt is pending while the interrupt-disable flag is clear, a step may
+stop in the interrupt handler instead of at the next source line.
+
+The interrupt-disable flag is bit 4 of the @code{$p} status register.  To
+mask maskable interrupts while stepping, stop the target and set this bit:
+
+@smallexample
+(gdb) set $p = $p | 0x10
+@end smallexample
+
+This masks IRQs, but not NMI or reset.  It does not disable the interrupt
+source, so an IRQ may remain pending and be serviced after the flag is
+cleared.  To clear only the interrupt-disable bit when you want IRQs enabled
+again, use:
+
+@smallexample
+(gdb) set $p = $p & ~0x10
+@end smallexample
+
+For example, the MiSTeRocket SDK enables the frame interrupt and clears the
+interrupt-disable flag before calling @code{main}.  Setting the flag at a
+breakpoint in @code{main} prevents that periodic IRQ from interrupting
+source-level stepping.
 
 @node Controlling GDB
 @chapter Controlling @value{GDBN}

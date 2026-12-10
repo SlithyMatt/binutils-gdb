@@ -879,6 +879,19 @@ r88_elf_relocate_section (struct bfd_link_info *info,
 	  continue;
 	}
 
+      /* DWARF code addresses need unique image addresses for banked code.
+	 Data addresses and ordinary relocations continue to use VMAs.  */
+      if (r_type == R_R88_32
+	  && input_section->name != NULL
+	  && (startswith (input_section->name, ".debug_")
+	      || strcmp (input_section->name, ".eh_frame") == 0
+	      || startswith (input_section->name, ".eh_frame."))
+	  && sec != NULL
+	  && sec->output_section != NULL
+	  && (sec->flags & SEC_CODE) != 0)
+	relocation = (relocation - sec->output_section->vma)
+		     + sec->output_section->lma;
+
       switch (r_type)
 	{
 	case R_R88_PAGE16:
