@@ -32,6 +32,7 @@
 #include "safe-ctype.h"
 #include "opcode/r88.h"
 #include "elf/r88.h"
+#include "dw2gencfi.h"
 
 const char comment_chars[] = ";";
 const char line_comment_chars[] = "#";
@@ -844,4 +845,34 @@ const char *
 md_atof (int type, char *litP, int *sizeP)
 {
   return ieee_md_atof (type, litP, sizeP, false);
+}
+
+/* Call-frame information at a function's entry.  */
+
+void
+r88_cfi_frame_initial_instructions (void)
+{
+  cfi_add_CFA_def_cfa (5, 2);
+  cfi_add_CFA_offset (7, -2);
+}
+
+/* A register's number in call-frame information (the C ABI's), or -1.
+   __r0 and the rest are symbols, but the names work here.  */
+
+int
+r88_regname_to_dw2regnum (char *name)
+{
+  static const char *const names[] =
+    { "a", "b", "c", "dd", "ee", "sp", "p", "pc" };
+  for (unsigned int i = 0; i < ARRAY_SIZE (names); i++)
+    if (strcasecmp (name, names[i]) == 0)
+      return i;
+  if (startswith (name, "__r"))
+    {
+      char *end;
+      unsigned long n = strtoul (name + 3, &end, 10);
+      if (ISDIGIT (name[3]) && *end == 0 && n < 16)
+	return 16 + n;
+    }
+  return -1;
 }

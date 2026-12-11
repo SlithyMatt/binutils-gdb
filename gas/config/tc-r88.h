@@ -81,3 +81,16 @@ extern bool r88_fix_adjustable (struct fix *);
   ((FIX)->fx_r_type == BFD_RELOC_R88_PAGE16 \
    || (FIX)->fx_r_type == BFD_RELOC_R88_PAGE_LO8 \
    || (FIX)->fx_r_type == BFD_RELOC_R88_PAGE_HI8)
+
+/* Call-frame information (.cfi_startproc and the rest), as both compilers
+   have it: registers are numbered as in the C ABI, and at a function's
+   entry the CFA is SP + 2, with the return address just below it.  */
+#define TARGET_USE_CFIPOP 1
+#define DWARF2_DEFAULT_RETURN_COLUMN 7
+#define DWARF2_CIE_DATA_ALIGNMENT (-1)
+/* There is no 32-bit PC-relative relocation.  */
+#define CFI_DIFF_EXPR_OK 0
+#define tc_cfi_frame_initial_instructions r88_cfi_frame_initial_instructions
+extern void r88_cfi_frame_initial_instructions (void);
+#define tc_regname_to_dw2regnum r88_regname_to_dw2regnum
+extern int r88_regname_to_dw2regnum (char *);
