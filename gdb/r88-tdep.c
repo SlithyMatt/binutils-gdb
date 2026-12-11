@@ -24,6 +24,7 @@
 #include "gdbarch.h"
 #include "gdbtypes.h"
 #include "inferior.h"
+#include "minsyms.h"
 #include "osabi.h"
 #include "regcache.h"
 #include "symtab.h"
@@ -149,6 +150,132 @@ static const struct frame_unwind_legacy r88_frame_unwind (
   NULL,
   default_frame_sniffer);
 
+/* Calls into code banks go through the stubs ld makes in .bank_stubs (see
+   bfd/elf32-r88.c, which fixes their code), and they have no call-frame
+   information.  A stub keeps its state in four bytes below its return
+   address, F0 to F3, so that its CFA is F0 + 6:
+
+     F0-F1  the page that was in the code window, which the caller needs back
+     F2-F3  unused, until __r88_bank_ret makes F0-F3 an RTI frame.
+
+   __r88_bank_ret is jumped to, so it runs in the stub's frame;
+   __r88_bank_save is called, with its CFA at F0.  */
+
+/* The MMU slot that is the code window.  */
+constexpr int R88_WINDOW_REGNUM = R88_PAGE0_REGNUM + 5;
+
+struct r88_stub_cache
+{
+  /* SP before the call.  The return address is at CFA - 2.  */
+  CORE_ADDR cfa;
+
+  /* Where the stub's code starts, for the frame's ID.  */
+  CORE_ADDR func;
+
+  /* Where the caller's window page is saved, or 0 if it is still (or
+     already) in the MMU.  */
+  CORE_ADDR page;
+};
+
+/* If PC is in the bank stubs' code, how far SP is below the CFA there
+   (with FUNC, where the stub or the routine starts, and PAGE, where the
+   caller's window page is, relative to the CFA, or 1 if it is in the MMU).
+   Otherwise 0.  */
+
+static int
+r88_stub_depth (CORE_ADDR pc, CORE_ADDR *func, int *page)
+{
+  bound_minimal_symbol sym = lookup_minimal_symbol_by_pc (pc);
+  if (sym.minsym == nullptr)
+    return 0;
+
+  const char *name = sym.minsym->linkage_name ();
+  *func = sym.value_address ();
+  *page = 1;
+  CORE_ADDR off = pc - *func;
+
+  if (startswith (name, "__bank_stub_") && off < 15)
+    {
+      /* php x4; jsr __r88_bank_save; .2byte page; jsr target; jmp ret.  At
+	 7, in __r88_bank_save, that frame knows where the page is.  */
+      if (off >= 9)
+	*page = -6;
+      return 2 + std::min<int> (off, 4);
+    }
+  if (strcmp (name, "__r88_bank_save") == 0 && off < 49)
+    {
+      /* pha; phb; phc; ...; plc; plb; pla; rts.  F0-F1 are set from 18.  */
+      if (off >= 18)
+	*page = 0;
+      if (off >= 46)
+	return 2 + (48 - off);
+      return 2 + std::min<int> (off, 3);
+    }
+  if (strcmp (name, "__r88_bank_ret") == 0 && off < 31)
+    {
+      /* php; pha; phb; phc; ... the page is back at 18 ...; then
+	 pla; sta (bc); inc bc, four times (no last inc); rti.  */
+      if (off < 18)
+	*page = -6;
+      if (off >= 20)
+	return 10 - std::min<int> ((off - 20) / 3 + 1, 4);
+      return 6 + std::min<int> (off, 4);
+    }
+  return 0;
+}
+
+static int
+r88_stub_sniffer (const struct frame_unwind *self,
+		  const frame_info_ptr &this_frame, void **this_cache)
+{
+  CORE_ADDR func;
+  int page;
+  int depth = r88_stub_depth (get_frame_pc (this_frame), &func, &page);
+  if (depth == 0)
+    return 0;
+
+  r88_stub_cache *cache = frame_obstack_zalloc<r88_stub_cache> ();
+  cache->cfa = (get_frame_register_unsigned (this_frame, R88_SP_REGNUM)
+		+ depth);
+  cache->func = func;
+  if (page <= 0)
+    cache->page = cache->cfa + page;
+  *this_cache = cache;
+  return 1;
+}
+
+static void
+r88_stub_this_id (const frame_info_ptr &this_frame, void **this_cache,
+		  struct frame_id *this_id)
+{
+  r88_stub_cache *cache = (r88_stub_cache *) *this_cache;
+  *this_id = frame_id_build (cache->cfa, cache->func);
+}
+
+static struct value *
+r88_stub_prev_register (const frame_info_ptr &this_frame, void **this_cache,
+			int regnum)
+{
+  r88_stub_cache *cache = (r88_stub_cache *) *this_cache;
+  if (regnum == R88_SP_REGNUM)
+    return frame_unwind_got_constant (this_frame, regnum, cache->cfa);
+  if (regnum == R88_PC_REGNUM)
+    return frame_unwind_got_memory (this_frame, regnum, cache->cfa - 2);
+  if (regnum == R88_WINDOW_REGNUM && cache->page != 0)
+    return frame_unwind_got_memory (this_frame, regnum, cache->page);
+  return frame_unwind_got_register (this_frame, regnum, regnum);
+}
+
+static const struct frame_unwind_legacy r88_stub_unwind (
+  "r88 bank stub",
+  NORMAL_FRAME,
+  FRAME_UNWIND_ARCH,
+  default_frame_unwind_stop_reason,
+  r88_stub_this_id,
+  r88_stub_prev_register,
+  NULL,
+  r88_stub_sniffer);
+
 static unsigned
 r88_return_reg_for_byte (unsigned byte)
 {
@@ -243,6 +370,7 @@ r88_gdbarch_init (struct gdbarch_info info, struct gdbarch_list *arches)
   set_gdbarch_skip_prologue (gdbarch, r88_skip_prologue);
   set_gdbarch_return_value (gdbarch, r88_return_value);
   set_gdbarch_inner_than (gdbarch, core_addr_lessthan);
+  frame_unwind_append_unwinder (gdbarch, &r88_stub_unwind);
   dwarf2_append_unwinders (gdbarch);
   frame_unwind_append_unwinder (gdbarch, &r88_frame_unwind);
 
