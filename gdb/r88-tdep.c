@@ -22,6 +22,7 @@
 #include "frame.h"
 #include "frame-unwind.h"
 #include "gdbarch.h"
+#include "gdbcore.h"
 #include "gdbtypes.h"
 #include "inferior.h"
 #include "minsyms.h"
@@ -266,6 +267,46 @@ r88_stub_prev_register (const frame_info_ptr &this_frame, void **this_cache,
   return frame_unwind_got_register (this_frame, regnum, regnum);
 }
 
+/* If PC is in a bank stub, or in __r88_bank_ret, on the way back from the
+   banked function.  */
+
+static bool
+r88_in_stub_return (struct gdbarch *gdbarch, CORE_ADDR pc, const char *name)
+{
+  CORE_ADDR func;
+  int page;
+  if (r88_stub_depth (pc, &func, &page) == 0)
+    return false;
+  name = lookup_minimal_symbol_by_pc (pc).minsym->linkage_name ();
+  return (strcmp (name, "__r88_bank_ret") == 0
+	  || (startswith (name, "__bank_stub_") && pc - func >= 12));
+}
+
+/* Where a bank stub leads, for "step": the function it calls, past its
+   prologue, or on the way back its caller.  0 if PC isn't in a stub.  */
+
+static CORE_ADDR
+r88_skip_trampoline_code (const frame_info_ptr &frame, CORE_ADDR pc)
+{
+  struct gdbarch *gdbarch = get_frame_arch (frame);
+  CORE_ADDR func;
+  int page;
+  if (r88_stub_depth (pc, &func, &page) == 0)
+    return 0;
+  if (r88_in_stub_return (gdbarch, pc, nullptr))
+    return frame_unwind_caller_pc (frame);
+
+  const char *name = lookup_minimal_symbol_by_pc (pc).minsym->linkage_name ();
+  if (!startswith (name, "__bank_stub_"))
+    return 0;
+  CORE_ADDR target_page
+    = read_memory_unsigned_integer (func + 7, 2, BFD_ENDIAN_LITTLE);
+  CORE_ADDR target
+    = read_memory_unsigned_integer (func + 10, 2, BFD_ENDIAN_LITTLE);
+  target = target_page * 0x2000u + (target & 0x1fffu);
+  return gdbarch_skip_prologue_noexcept (gdbarch, target);
+}
+
 static const struct frame_unwind_legacy r88_stub_unwind (
   "r88 bank stub",
   NORMAL_FRAME,
@@ -275,6 +316,40 @@ static const struct frame_unwind_legacy r88_stub_unwind (
   r88_stub_prev_register,
   NULL,
   r88_stub_sniffer);
+
+/* A function with no call-frame information, such as the SDK's and the
+   runtime's assembly routines, stopped at its first instruction: the return
+   address is the last thing pushed.  That is all that "next" and "step" need
+   to see that they have entered a call.  */
+
+static int
+r88_entry_sniffer (const struct frame_unwind *self,
+		   const frame_info_ptr &this_frame, void **this_cache)
+{
+  if (frame_relative_level (this_frame) != 0)
+    return 0;
+
+  CORE_ADDR pc = get_frame_pc (this_frame);
+  bound_minimal_symbol sym = lookup_minimal_symbol_by_pc (pc);
+  if (sym.minsym == nullptr || sym.value_address () != pc)
+    return 0;
+
+  r88_stub_cache *cache = frame_obstack_zalloc<r88_stub_cache> ();
+  cache->cfa = get_frame_register_unsigned (this_frame, R88_SP_REGNUM) + 2;
+  cache->func = pc;
+  *this_cache = cache;
+  return 1;
+}
+
+static const struct frame_unwind_legacy r88_entry_unwind (
+  "r88 function entry",
+  NORMAL_FRAME,
+  FRAME_UNWIND_ARCH,
+  default_frame_unwind_stop_reason,
+  r88_stub_this_id,
+  r88_stub_prev_register,
+  NULL,
+  r88_entry_sniffer);
 
 static unsigned
 r88_return_reg_for_byte (unsigned byte)
@@ -370,8 +445,11 @@ r88_gdbarch_init (struct gdbarch_info info, struct gdbarch_list *arches)
   set_gdbarch_skip_prologue (gdbarch, r88_skip_prologue);
   set_gdbarch_return_value (gdbarch, r88_return_value);
   set_gdbarch_inner_than (gdbarch, core_addr_lessthan);
+  set_gdbarch_skip_trampoline_code (gdbarch, r88_skip_trampoline_code);
+  set_gdbarch_in_solib_return_trampoline (gdbarch, r88_in_stub_return);
   frame_unwind_append_unwinder (gdbarch, &r88_stub_unwind);
   dwarf2_append_unwinders (gdbarch);
+  frame_unwind_append_unwinder (gdbarch, &r88_entry_unwind);
   frame_unwind_append_unwinder (gdbarch, &r88_frame_unwind);
 
   set_gdbarch_char_signed (gdbarch, false);

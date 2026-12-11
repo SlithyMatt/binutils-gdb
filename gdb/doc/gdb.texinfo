@@ -27937,7 +27937,9 @@ Show whether @value{GDBN} will refer to registers by their numeric names.
 @cindex interrupt disable flag, R88
 @cindex single-stepping, R88
 
-On R88, single-stepping does not mask hardware interrupts.  If a maskable
+On R88, whether single-stepping lets interrupts happen is up to the target.
+The MiSTeRocket emulator holds them until the program continues, and its time
+stops while the program does.  With a target that doesn't, if a maskable
 interrupt is pending while the interrupt-disable flag is clear, a step may
 stop in the interrupt handler instead of at the next source line.
 
